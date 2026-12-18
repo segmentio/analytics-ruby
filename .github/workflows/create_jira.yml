@@ -11,7 +11,7 @@ permissions:
 jobs:
   create_jira:
     name: Create Jira Ticket
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest-large
     environment: IssueTracker
     steps:
       # Calls the Jira REST API directly (no third-party actions) so the workflow
