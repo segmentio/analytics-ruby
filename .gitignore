@@ -1,7 +1,9 @@
 *.gem
 .ruby-version
 coverage/
-.claude/
+.claude/*
+!.claude/review-toolkit.yml
+!.claude/rules/
 .bundle/
 vendor/
 *-plan.md
