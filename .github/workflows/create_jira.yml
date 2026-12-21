@@ -1,39 +1,62 @@
 name: Create Jira Ticket
 
-on: 
+on:
   issues:
     types:
       - opened
 
+permissions:
+  contents: read
+
 jobs:
   create_jira:
     name: Create Jira Ticket
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest-large
     environment: IssueTracker
     steps:
-    - name: Checkout
-      uses: actions/checkout@master
-    - name: Login
-      uses: atlassian/gajira-login@master
-      env:
-        JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-        JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
-        JIRA_API_TOKEN: ${{ secrets.JIRA_TOKEN }}
-        JIRA_EPIC_KEY: ${{ secrets.JIRA_EPIC_KEY }}
-        JIRA_PROJECT: ${{ secrets.JIRA_PROJECT }}
+      # Calls the Jira REST API directly (no third-party actions) so the workflow
+      # complies with the SHA-pinned / allow-listed actions policy.
+      - name: Create Jira issue
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_TOKEN }}
+          JIRA_PROJECT: ${{ secrets.JIRA_PROJECT }}
+          JIRA_EPIC_KEY: ${{ secrets.JIRA_EPIC_KEY }}
+          # Passed via env (not interpolated into the script) to avoid script injection
+          REPO_NAME: ${{ github.event.repository.name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
 
-    - name: Create
-      id: create
-      uses: atlassian/gajira-create@master
-      with:
-        project: ${{ secrets.JIRA_PROJECT }}
-        issuetype: Bug
-        summary: |
-          [${{ github.event.repository.name }}] (${{ github.event.issue.number }}): ${{ github.event.issue.title }}
-        description: |
-          Github Link: ${{ github.event.issue.html_url }}
-          ${{ github.event.issue.body }}
-        fields: '{"parent": {"key": "${{ secrets.JIRA_EPIC_KEY }}"}}'
+          payload=$(jq -n \
+            --arg project "$JIRA_PROJECT" \
+            --arg epic "$JIRA_EPIC_KEY" \
+            --arg summary "[$REPO_NAME] ($ISSUE_NUMBER): $ISSUE_TITLE" \
+            --arg description "Github Link: $ISSUE_URL"$'\n'"$ISSUE_BODY" \
+            '{fields: {
+                project: {key: $project},
+                issuetype: {name: "Bug"},
+                summary: $summary,
+                description: $description,
+                parent: {key: $epic}
+            }}')
 
-    - name: Log created issue
-      run: echo "Issue ${{ steps.create.outputs.issue }} was created"
+          response=$(curl --silent --show-error --write-out '\n%{http_code}' \
+            --user "$JIRA_USER_EMAIL:$JIRA_API_TOKEN" \
+            --header 'Content-Type: application/json' \
+            --data "$payload" \
+            "${JIRA_BASE_URL%/}/rest/api/2/issue")
+
+          status=$(tail -n1 <<<"$response")
+          body=$(sed '$d' <<<"$response")
+
+          if [[ "$status" != 2* ]]; then
+            echo "Jira issue creation failed (HTTP $status): $body" >&2
+            exit 1
+          fi
+
+          echo "Issue $(jq -r '.key' <<<"$body") was created"
